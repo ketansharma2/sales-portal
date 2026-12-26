@@ -1,5 +1,6 @@
 "use client";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef, useMemo, useCallback, useLayoutEffect } from "react";
+import { useVirtualizer, defaultRangeExtractor } from "@tanstack/react-virtual";
 import Image from "next/image";
 import {
   Calendar, User, Briefcase, FileText, CheckCircle,
@@ -8,6 +9,69 @@ import {
   Database, BarChart2, Edit2, Loader2 // Naye icons CV tracking ke liye + Loader2
 } from "lucide-react";
 import * as API from '@/lib/api-client';
+const POSTING_SKELETON = "bg-gray-200 rounded motion-safe:animate-pulse";
+
+function PostingStatValue({ loading, children }) {
+  return (
+    <span className="inline-flex h-7 min-w-[4ch] items-center justify-center align-top">
+      {loading ? (
+        <span aria-hidden="true" className={`${POSTING_SKELETON} block h-5 w-full`} />
+      ) : children}
+    </span>
+  );
+}
+
+function PostingTableHead({ headRef }) {
+  return (
+    <thead ref={headRef} className="bg-[#103c7f] text-white text-[11px] font-bold uppercase tracking-wider sticky top-0 z-10">
+        <tr>
+            <th className="p-4 border-r border-blue-800">Received Date</th>
+            <th className="p-4 border-r border-blue-800">Sector / CRM</th>
+            <th className="p-4 border-r border-blue-800">Client</th>
+            <th className="p-4 border-r border-blue-800 w-1/4">Profile</th>
+            <th className="p-4 border-r border-blue-800 text-center">JD</th>
+            <th className="p-4 border-r border-blue-800 text-center">Status</th>
+            <th className="p-4 border-r border-blue-800 text-center">Tracking</th>
+            <th className="p-4 text-center">Data Received</th>
+        </tr>
+    </thead>
+  );
+}
+
+function PostingLoadingTable() {
+  const shapes = [
+    "h-3 w-20", "h-3 w-20", "h-3 w-4/5", "h-3 w-4/5",
+    "h-7 w-14", "h-6 w-20", "h-8 w-32", "h-16 w-28",
+  ];
+  return (
+    <>
+      <span role="status" className="sr-only print:hidden">Loading postings...</span>
+      <div aria-busy="true"
+        className="bg-white border border-gray-200 rounded-2xl overflow-hidden shadow-sm print:hidden">
+        <div className="overflow-x-auto">
+          <table aria-hidden="true" className="w-full text-left border-collapse min-w-[1000px]">
+            <PostingTableHead />
+            <tbody className="divide-y divide-gray-100">
+              {Array.from({ length: 8 }, (_, row) => (
+                <tr key={row} className="h-[100px]">
+                  {shapes.map((shape, column) => (
+                    <td key={column} className={`p-2 ${column < 7 ? "border-r border-gray-100" : ""}`}>
+                      <span className={`${POSTING_SKELETON} block max-w-full ${shape} ${column >= 4 ? "mx-auto" : ""}`} />
+                      {(column === 1 || column === 3) && (
+                        <span className={`${POSTING_SKELETON} block h-2 w-3/5 mt-2`} />
+                      )}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </>
+  );
+}
+
 export default function JobPosterPanel() {
   
   // --- STATE ---
@@ -17,6 +81,15 @@ export default function JobPosterPanel() {
   const [searchTerm, setSearchTerm] = useState("");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
+  const tableRef = useRef(null);
+  const tableHeadRef = useRef(null);
+  const horizontalScrollRef = useRef(null);
+  const pageHeaderRef = useRef(null);
+  const focusFrameRef = useRef(null);
+  const [focusedPostingKey, setFocusedPostingKey] = useState(null);
+  const [pendingFocus, setPendingFocus] = useState(null);
+  const [tableGeometry, setTableGeometry] = useState({ scrollMargin: 0, headerHeight: 0 });
+  const [columnLayout, setColumnLayout] = useState(null);
 
   // Fetch JDs from API
   useEffect(() => {
@@ -27,7 +100,7 @@ export default function JobPosterPanel() {
   useEffect(() => {
     if (error && !loading) {
       const timer = setTimeout(() => {
-        console.log('Retrying API call after error...');
+    
         fetchJDs();
       }, 5000); // Retry after 5 seconds
 
@@ -40,7 +113,7 @@ export default function JobPosterPanel() {
       setError(null);
       const response = await API.apiGet('/api/jobpost/posting');
       const data = await response.json();
-      console.log('API Response:', data); // Debug logging
+      
 
       if (!response.ok) {
         throw new Error(data.error || `HTTP ${response.status}`);
@@ -130,7 +203,7 @@ export default function JobPosterPanel() {
 
       // Determine API base based on sector
       const apiBase = selectedJD.job_type === 'corporate' ? '/api/corporate/crm/jd' : '/api/domestic/crm/jd';
-      console.log("Adding link with data:", selectedJD);
+      
       try {
           const response = await API.apiPost(`${apiBase}/job-postings`, {         
                    jd_id: selectedJD.id,
@@ -162,7 +235,7 @@ export default function JobPosterPanel() {
               const response = await API.apiGet('/api/jobpost/posting');
       const freshData = await response.json();
         
-              console.log("Fresh data after adding link:", freshData);
+              
             const updatedPost = freshData.data.find(
   p => p.id === selectedJD.id
 );
@@ -287,7 +360,7 @@ export default function JobPosterPanel() {
               const response = await API.apiGet('/api/jobpost/posting');
       const freshData = await response.json();
              
-                            console.log("Fresh data after adding link:", freshData);
+                            
 
             const updatedPost = freshData.data.find(
   p => p.id === selectedJD.id
@@ -485,7 +558,7 @@ const handleStatusChange = async (jdId, newStatus, jobType) => {
 };
 
 // --- FILTERED POSTINGS ---
-  const filteredPostings = postings.filter(post => {
+  const filteredPostings = useMemo(() => postings.filter(post => {
     const matchesSearch = !searchTerm || 
       post.client_name?.toLowerCase().includes(searchTerm.toLowerCase()) ||
       post.job_title?.toLowerCase().includes(searchTerm.toLowerCase());
@@ -494,17 +567,125 @@ const handleStatusChange = async (jdId, newStatus, jobType) => {
     const matchesDateTo = !dateTo || (post.date && post.date <= dateTo);
     
     return matchesSearch && matchesDateFrom && matchesDateTo;
-  });
+  }), [postings, searchTerm, dateFrom, dateTo]);
 
-   // --- HELPERS ---
-   const getActiveCount = (details) => {
-    if (!details || !Array.isArray(details)) return 0;
-    return details.filter(d => d.stage === 'Active' || d.stage === 'Open').length;
+  const getPostingKey = useCallback(
+    index => `${filteredPostings[index].job_type}:${filteredPostings[index].id}`,
+    [filteredPostings]
+  );
+  const focusedIndex = useMemo(() => filteredPostings.findIndex(
+    post => `${post.job_type}:${post.id}` === focusedPostingKey
+  ), [filteredPostings, focusedPostingKey]);
+  const extractPostingRange = useCallback(range => {
+    const indexes = defaultRangeExtractor(range);
+    for (const index of [focusedIndex, pendingFocus?.index ?? -1]) {
+      if (index >= 0 && index < filteredPostings.length && !indexes.includes(index)) indexes.push(index);
+    }
+    return indexes.sort((a, b) => a - b);
+  }, [focusedIndex, pendingFocus, filteredPostings.length]);
+  const rowVirtualizer = useVirtualizer({
+    count: filteredPostings.length,
+    enabled: !loading && !error,
+    getScrollElement: () => tableRef.current?.closest('main') ?? null,
+    getItemKey: getPostingKey,
+    estimateSize: () => 100,
+    overscan: 8,
+    scrollMargin: tableGeometry.scrollMargin,
+    scrollPaddingStart: tableGeometry.headerHeight,
+    rangeExtractor: extractPostingRange,
+  });
+  const virtualRows = rowVirtualizer.getVirtualItems();
+  const totalRowHeight = rowVirtualizer.getTotalSize();
+
+  useLayoutEffect(() => {
+    const table = tableRef.current;
+    const head = tableHeadRef.current;
+    const main = table?.closest('main');
+    if (loading || error || !main || !head) return;
+    let previousWidth = main.clientWidth;
+    const update = () => {
+      const headerHeight = head.getBoundingClientRect().height;
+      const scrollMargin = table.getBoundingClientRect().top - main.getBoundingClientRect().top -
+        main.clientTop + main.scrollTop + headerHeight;
+      setTableGeometry(previous => Math.abs(previous.scrollMargin - scrollMargin) < 0.5 &&
+        previous.headerHeight === headerHeight ? previous : { scrollMargin, headerHeight });
+      if (main.clientWidth !== previousWidth) {
+        previousWidth = main.clientWidth;
+        rowVirtualizer.measure();
+        table.querySelectorAll('tr[data-posting-key]').forEach(row => rowVirtualizer.measureElement(row));
+      }
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    [main, head, pageHeaderRef.current].filter(Boolean).forEach(element => observer.observe(element));
+    return () => observer.disconnect();
+  }, [loading, error, rowVirtualizer]);
+
+  useLayoutEffect(() => {
+    if (columnLayout || !virtualRows.length || !tableHeadRef.current) return;
+    const widths = Array.from(tableHeadRef.current.rows[0].cells).map(cell => cell.getBoundingClientRect().width);
+    const total = widths.reduce((sum, width) => sum + width, 0);
+    if (widths.length === 8 && total > 0) {
+      setColumnLayout({ widths: widths.map(width => width / total * 100),
+        minWidth: total > horizontalScrollRef.current.clientWidth + 1 ? Math.max(1000, total) : 1000 });
+    }
+  }, [columnLayout, virtualRows.length]);
+
+  useLayoutEffect(() => {
+    const main = tableRef.current?.closest('main');
+    if (!main) return;
+    const maxTop = Math.max(0, main.scrollHeight - main.clientHeight);
+    if (main.scrollTop > maxTop) main.scrollTop = maxTop;
+  }, [filteredPostings, totalRowHeight]);
+
+  // Keep native Tab navigation within rows; bridge only an unmounted adjacent row.
+  const handleVirtualTab = event => {
+    if (event.key !== 'Tab' || event.altKey || event.ctrlKey || event.metaKey) return;
+    const row = event.target.closest('tr[data-posting-key]');
+    if (!row) return;
+    const controls = Array.from(row.querySelectorAll('button:not([disabled]), select:not([disabled])'));
+    if (event.target !== controls[event.shiftKey ? 0 : controls.length - 1]) return;
+    const index = Number(row.dataset.index) + (event.shiftKey ? -1 : 1);
+    if (index < 0 || index >= filteredPostings.length) return;
+    const key = getPostingKey(index);
+    const mounted = Array.from(tableRef.current.querySelectorAll('tr[data-posting-key]'));
+    if (mounted.some(element => element.dataset.postingKey === key)) return;
+    event.preventDefault();
+    setPendingFocus({ index, key, backwards: event.shiftKey });
+    rowVirtualizer.scrollToIndex(index, { align: 'auto', behavior: 'auto' });
   };
-  const getTotalCVs = (logs) => {
-    if (!logs || !Array.isArray(logs)) return 0;
-    return logs.reduce((sum, log) => sum + Number(log.count || 0), 0);
-  };
+  useLayoutEffect(() => {
+    if (!pendingFocus) return;
+    if (pendingFocus.index >= filteredPostings.length || getPostingKey(pendingFocus.index) !== pendingFocus.key) {
+      setPendingFocus(null);
+      return;
+    }
+    let attempts = 0;
+    const focusTarget = () => {
+      const row = Array.from(tableRef.current?.querySelectorAll('tr[data-posting-key]') || [])
+        .find(element => element.dataset.postingKey === pendingFocus.key);
+      const controls = Array.from(row?.querySelectorAll('button:not([disabled]), select:not([disabled])') || []);
+      const target = controls[pendingFocus.backwards ? controls.length - 1 : 0];
+      if (target) {
+        target.focus({ preventScroll: true });
+        setPendingFocus(null);
+      } else if (++attempts < 12) {
+        focusFrameRef.current = requestAnimationFrame(focusTarget);
+      } else {
+        setPendingFocus(null);
+      }
+    };
+    focusFrameRef.current = requestAnimationFrame(focusTarget);
+    return () => cancelAnimationFrame(focusFrameRef.current);
+  }, [pendingFocus, filteredPostings, getPostingKey]);
+
+  const renderRowSpacer = (key, height) => height > 0 ? (
+    <tr key={key} aria-hidden="true" role="presentation" style={{ border: 0 }}>
+      <td colSpan={8} style={{ height, padding: 0, border: 0, fontSize: 0, lineHeight: 0 }} />
+    </tr>
+  ) : null;
+
+  
 
   const getTotalCVsFromPortalData = (portalData) => {
   if (!portalData) return 0;
@@ -519,10 +700,11 @@ const handleStatusChange = async (jdId, newStatus, jobType) => {
 };
 
   return (
-    <div className="min-h-screen bg-gray-50 font-['Calibri'] p-2 print:p-0 print:bg-white">
+    <div className="min-h-screen bg-gray-50 font-['Calibri'] p-2 print:p-0 print:bg-white"
+        onPointerDownCapture={() => setPendingFocus(null)}>
       
       {/* 1. HEADER & INTERACTIVE FILTERS */}
-<div className="flex flex-col gap-4 mb-3 print:hidden">
+<div ref={pageHeaderRef} className="flex flex-col gap-4 mb-3 print:hidden">
   
   {/* Top Heading & Simple Stats Card */}
   <div className="flex flex-col md:flex-row justify-between items-start md:items-end gap-4">
@@ -534,12 +716,14 @@ const handleStatusChange = async (jdId, newStatus, jobType) => {
     </div>
     
     {/* Simple Stats Card */}
-    <div className="flex gap-4 bg-white p-3 rounded-xl border border-gray-200 shadow-sm flex-wrap">
+    <div aria-busy={loading} className="flex gap-4 bg-white p-3 rounded-xl border border-gray-200 shadow-sm flex-wrap">
       {/* TOTAL POSTS */}
       <div className="text-center px-4 border-r border-gray-100">
         <p className="text-[10px] font-bold text-gray-400 uppercase">Total Posts</p>
         <p className="text-xl font-black text-slate-800">
+          <PostingStatValue loading={loading}>
           {Array.isArray(postings) ? postings.length : 0}
+          </PostingStatValue>
         </p>
       </div>
 
@@ -547,7 +731,9 @@ const handleStatusChange = async (jdId, newStatus, jobType) => {
       <div className="text-center px-4 border-r border-gray-100">
         <p className="text-[10px] font-bold text-gray-400 uppercase">Pending</p>
         <p className="text-xl font-black text-orange-500">
+          <PostingStatValue loading={loading}>
           {Array.isArray(postings) ? postings.filter(p => p.status === 'Pending').length : 0}
+          </PostingStatValue>
         </p>
       </div>
 
@@ -555,7 +741,9 @@ const handleStatusChange = async (jdId, newStatus, jobType) => {
       <div className="text-center px-4 border-r border-gray-100">
         <p className="text-[10px] font-bold text-gray-400 uppercase">Open</p>
         <p className="text-xl font-black text-green-600">
+          <PostingStatValue loading={loading}>
           {Array.isArray(postings) ? postings.filter(p => p.status === 'Open' || p.jdStatus === 'Live').length : 0}
+          </PostingStatValue>
         </p>
       </div>
 
@@ -563,7 +751,9 @@ const handleStatusChange = async (jdId, newStatus, jobType) => {
       <div className="text-center px-4 border-r border-gray-100">
         <p className="text-[10px] font-bold text-gray-400 uppercase">Paused</p>
         <p className="text-xl font-black text-gray-500">
+          <PostingStatValue loading={loading}>
           {Array.isArray(postings) ? postings.filter(p => p.status === 'Paused').length : 0}
+          </PostingStatValue>
         </p>
       </div>
 
@@ -571,7 +761,9 @@ const handleStatusChange = async (jdId, newStatus, jobType) => {
       <div className="text-center px-4 border-r border-gray-100">
         <p className="text-[10px] font-bold text-gray-400 uppercase">Flagged</p>
         <p className="text-xl font-black text-yellow-600">
+          <PostingStatValue loading={loading}>
           {Array.isArray(postings) ? postings.filter(p => p.status === 'Flagged').length : 0}
+          </PostingStatValue>
         </p>
       </div>
 
@@ -579,7 +771,9 @@ const handleStatusChange = async (jdId, newStatus, jobType) => {
       <div className="text-center px-4 border-r border-gray-100">
         <p className="text-[10px] font-bold text-gray-400 uppercase">Closed</p>
         <p className="text-xl font-black text-red-500">
+          <PostingStatValue loading={loading}>
           {Array.isArray(postings) ? postings.filter(p => p.status === 'Closed' || p.jdStatus === 'Deleted').length : 0}
+          </PostingStatValue>
         </p>
       </div>
 
@@ -587,7 +781,9 @@ const handleStatusChange = async (jdId, newStatus, jobType) => {
       <div className="text-center px-4 border-r border-gray-100">
         <p className="text-[10px] font-bold text-gray-400 uppercase">CVs</p>
         <p className="text-xl font-black text-indigo-600">
+          <PostingStatValue loading={loading}>
           {Array.isArray(postings) ? postings.reduce((sum, p) => sum + (p.portalDateWiseCounts ? Object.values(p.portalDateWiseCounts).reduce((s, dateData) => s + Object.values(dateData).reduce((subSum, portalData) => subSum + portalData.totalCv, 0), 0) : 0), 0) : 0}
+          </PostingStatValue>
         </p>
       </div>
 
@@ -595,7 +791,9 @@ const handleStatusChange = async (jdId, newStatus, jobType) => {
       <div className="text-center px-4">
         <p className="text-[10px] font-bold text-gray-400 uppercase">Calls</p>
         <p className="text-xl font-black text-emerald-600">
+          <PostingStatValue loading={loading}>
           {Array.isArray(postings) ? postings.reduce((sum, p) => sum + (p.portalDateWiseCounts ? Object.values(p.portalDateWiseCounts).reduce((s, dateData) => s + Object.values(dateData).reduce((subSum, portalData) => subSum + portalData.totalCall, 0), 0) : 0), 0) : 0}
+          </PostingStatValue>
         </p>
       </div>
     </div>
@@ -660,12 +858,7 @@ const handleStatusChange = async (jdId, newStatus, jobType) => {
 
         {/* 2. TABLE */}
         {loading ? (
-          <div className="bg-white border border-gray-200 rounded-2xl shadow-sm print:hidden flex items-center justify-center py-20">
-            <div className="text-center">
-              <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-[#103c7f] mx-auto mb-4"></div>
-              <p className="text-gray-500 font-bold uppercase tracking-widest">Loading postings...</p>
-            </div>
-          </div>
+          <PostingLoadingTable />
         ) : error ? (
           <div className="bg-red-50 border border-red-200 rounded-2xl shadow-sm print:hidden flex items-center justify-center py-20">
             <div className="text-center">
@@ -682,27 +875,36 @@ const handleStatusChange = async (jdId, newStatus, jobType) => {
           </div>
         ) : (
           <div className="bg-white border border-gray-200 rounded-2xl overflow-hidden shadow-sm print:hidden">
-            <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse min-w-[1000px]">
-                   <thead className="bg-[#103c7f] text-white text-[11px] font-bold uppercase tracking-wider sticky top-0 z-10">
-                       <tr>
-                           <th className="p-4 border-r border-blue-800">Received Date</th>
-                           <th className="p-4 border-r border-blue-800">Sector / CRM</th>
-                           <th className="p-4 border-r border-blue-800">Client</th>
-                           <th className="p-4 border-r border-blue-800 w-1/4">Profile</th>
-                           <th className="p-4 border-r border-blue-800 text-center">JD</th>
-                           <th className="p-4 border-r border-blue-800 text-center">Status</th>
-                           <th className="p-4 border-r border-blue-800 text-center">Tracking</th>
-                           <th className="p-4 text-center">Data Received</th>
-                       </tr>
-                   </thead>
-                   <tbody className="text-xs text-gray-700 font-medium divide-y divide-gray-100">
-                       {Array.isArray(filteredPostings) && filteredPostings.length > 0 ? filteredPostings.map((post) => {
-                         const activeCount = getActiveCount(post.publishingDetails || []);
-                         const totalCVs = getTotalCVs(post.cvLogs);
+            <div ref={horizontalScrollRef} className="overflow-x-auto">
+                <table ref={tableRef} className="w-full text-left border-collapse min-w-[1000px]"
+                    aria-rowcount={filteredPostings.length + 1}
+                    style={columnLayout ? { tableLayout: 'fixed', minWidth: columnLayout.minWidth } : undefined}>
+                    {columnLayout && <colgroup>{columnLayout.widths.map((width, index) => (
+                      <col key={index} style={{ width: width + '%' }} />
+                    ))}</colgroup>}
+                   <PostingTableHead headRef={tableHeadRef} />
+                   <tbody className="text-xs text-gray-700 font-medium divide-y divide-gray-100"
+                       onFocusCapture={event => {
+                         const row = event.target.closest('tr[data-posting-key]');
+                         if (row) setFocusedPostingKey(row.dataset.postingKey);
+                       }}
+                       onBlurCapture={event => {
+                         if (!event.currentTarget.contains(event.relatedTarget)) {
+                           setFocusedPostingKey(null);
+                           setPendingFocus(null);
+                         }
+                       }}
+                       onKeyDownCapture={handleVirtualTab}>
+                       {Array.isArray(filteredPostings) && filteredPostings.length > 0 ? <>
+                       {virtualRows.flatMap((virtualRow, virtualIndex) => {
+                         const post = filteredPostings[virtualRow.index];
+                         const previousEnd = virtualIndex === 0 ? tableGeometry.scrollMargin : virtualRows[virtualIndex - 1].end;
+                         
 
-                         return (
-                         <tr key={post.id} className="hover:bg-blue-50/30 transition group">
+                         return [renderRowSpacer('gap-' + virtualRow.key, virtualRow.start - previousEnd), (
+                         <tr key={virtualRow.key} ref={rowVirtualizer.measureElement}
+                             data-index={virtualRow.index} data-posting-key={virtualRow.key}
+                             aria-rowindex={virtualRow.index + 2} className="hover:bg-blue-50/30 transition group">
 
                              <td className="p-2 border-r border-gray-100 whitespace-nowrap">
                                  <span className="flex items-center gap-1.5 text-gray-600 font-bold bg-gray-50 px-2 py-1 rounded border border-gray-200">
@@ -819,8 +1021,12 @@ const handleStatusChange = async (jdId, newStatus, jobType) => {
 </td>
 
 </tr>
-                          );
-                        }) : (
+                          )];
+                        })}
+                        {renderRowSpacer('bottom', virtualRows.length
+                          ? totalRowHeight - (virtualRows[virtualRows.length - 1].end - tableGeometry.scrollMargin)
+                          : totalRowHeight)}
+                        </> : (
                           <tr>
                             <td colSpan="8" className="p-12 text-center text-gray-400 font-bold uppercase tracking-widest">
                               {postings.length > 0 ? 'No postings match your filters' : 'No postings found'}

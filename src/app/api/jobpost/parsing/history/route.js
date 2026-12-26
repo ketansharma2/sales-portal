@@ -12,7 +12,6 @@ export async function GET(request) {
     const { user, error: authError } = getUser(request);
     
     if (authError || !user) {
-      console.log('[API] Auth error:', authError);
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
    
@@ -32,24 +31,24 @@ export async function GET(request) {
       await query.order("created_at", { ascending: false });
  
     if (followupError) throw followupError;
+
+    if (Array.isArray(followups) && followups.length === 0) {
+      return NextResponse.json({ success: true, count: 0, data: [] });
+    }
  
     const safeFollowups = followups || [];
  
     // 🟢 Step 3: Get all unique jd_ids (post_id is actually jd_id)
-    console.log('Raw followups data:', safeFollowups);
     const jdIds = safeFollowups
       .map(f => f.req_id)
       .filter(Boolean);
 
-      console.log('JD IDs (as strings):', jdIds);
- 
     // 🟢 Step 4: Fetch directly from CRM tables
    const { data: domesticJobpostData } = await supabaseAdmin
       .from("domestic_crm_jobpost")
       .select("id, client_name, req_id, assigned_date")
       .in("id", jdIds);
        const safeDomesticJobpost = domesticJobpostData || [];
-    console.log('Domestic CRM Jobpost Data:', safeDomesticJobpost);
     // Get all unique reqs_id
     const reqsIds = safeDomesticJobpost
       .map(j => j.req_id)
@@ -76,7 +75,6 @@ export async function GET(request) {
       .select("id, client_name, req_id, assigned_date")
       .in("id", jdIds);
        const safeCorporateJobpost = corporateJobpostData || [];
-    console.log('Corporate Jobpost Data:', safeCorporateJobpost);
     // Get all unique reqs_id
     const reqscIds = safeCorporateJobpost
       .map(j => j.req_id)
@@ -112,7 +110,6 @@ export async function GET(request) {
       .select("user_id, name")
       .in("user_id", userIds);
     const userMap = new Map((usersData || []).map(u => [u.user_id, u.name]));
-  console.log('Domestic CRM Data:', domesticData);
     // 🟢 Step 5: Build response
     const result = safeFollowups.map(f => {
       const domestic = domesticMap.get(f.req_id);

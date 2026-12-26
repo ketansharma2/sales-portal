@@ -7,6 +7,7 @@ import {
     CheckCircle2, MessageSquareText, AlertCircle, Bookmark,X , Edit, File
 } from "lucide-react";
 import * as API from '@/lib/api-client';
+import { currentUserIdFromResponse, useJobpostCache } from '../../../cv-parsing-cache';
 // --- MOCK DATA ---
 
 
@@ -16,6 +17,7 @@ export default function CandidateHistoryPage() {
     const params = useParams();
     const router = useRouter();
     const candidateId = params.id;
+    const { currentUserId: cacheUserId, readResponse, invalidateCandidates, resetAccount } = useJobpostCache();
     const [jobOptions, setJobOptions] = useState([]);
 
     // --- STATE ---
@@ -26,21 +28,27 @@ export default function CandidateHistoryPage() {
     const [candidateData, setCandidateData] = useState(null);
     const [isLoadingCandidateData, setIsLoadingCandidateData] = useState(false);
 
-   // Fetch current user ID on mount
+   // Preserve the History ownership lookup; it is not a queue-loading prerequisite.
    useEffect(() => {
+     const controller = new AbortController();
+     let active = true;
      const fetchCurrentUser = async () => {
        try {
-        const res = await API.apiGet('/api/auth/get-current-user');
-         const data = await res.json();
-         if (data.user_id) {
-           setCurrentUserId(data.user_id);
+         const response = await API.apiGet('/api/auth/get-current-user', { signal: controller.signal, cache: 'no-store' });
+         const userId = currentUserIdFromResponse(response, await readResponse(response));
+         if (!active) return;
+         if (userId !== cacheUserId) {
+           resetAccount();
+           return;
          }
+         if (active) setCurrentUserId(userId);
        } catch (err) {
-         console.error('Error fetching current user:', err);
+         if (err.name !== 'AbortError') console.error('Error fetching current user:', err);
        }
      };
-     fetchCurrentUser();
-   }, []);
+      fetchCurrentUser();
+      return () => { active = false; controller.abort(); };
+    }, [cacheUserId, readResponse, resetAccount]);
     useEffect(() => {
   const fetchFollowupHistory = async () => {
     try {
@@ -50,7 +58,7 @@ export default function CandidateHistoryPage() {
 
       const res = await API.apiGet(`/api/jobpost/parsing/history?parsing_id=${candidateId}`);
 
-      const result = await res.json();
+      const result = await readResponse(res);
       console.log('result',result);
       if (!res.ok) {
          console.error("API ERROR FULL:", result);
@@ -77,7 +85,7 @@ export default function CandidateHistoryPage() {
   };
 
    fetchFollowupHistory();
-   }, [candidateId]);
+   }, [candidateId, readResponse]);
 
     
 useEffect(() => {
@@ -89,7 +97,7 @@ useEffect(() => {
 
    const res = await API.apiGet("/api/jobpost/parsing/history/client_profile");
 
-      const result = await res.json();
+      const result = await readResponse(res);
     
 
       if (!res.ok) {
@@ -107,7 +115,7 @@ useEffect(() => {
   };
 
    fetchFollowups();
-}, [candidateId]);
+}, [candidateId, readResponse]);
     
     // --- EDIT STATE & HANDLERS ---
     const [isEditModalOpen, setIsEditModalOpen] = useState(false);
@@ -150,6 +158,7 @@ useEffect(() => {
               return;
           }
 
+         const mutationUserId = cacheUserId;
          setIsUpdatingFollowup(true);
          
          try {
@@ -162,12 +171,13 @@ useEffect(() => {
 
            });
 
-           const result = await res.json();
+           const result = await readResponse(res);
 
-           if (!res.ok) {
+           if (!res.ok || result.success !== true) {
              throw new Error(result.error || "Failed to update followup");
            }
 
+           await invalidateCandidates(mutationUserId);
            // Update UI with returned data or merge
            setFollowups(prev => prev.map(f => 
              f.id === editId 
@@ -239,7 +249,7 @@ useEffect(() => {
         setIsLoadingCandidateData(true);
         try {
            const response = await API.apiGet(`/api/jobpost/parsing/candidate-details?parsing_id=${candidateId}`);
-            const result = await response.json();
+            const result = await readResponse(response);
             
             if (result.success && result.data) {
                 setCandidateData(result.data);
@@ -260,6 +270,7 @@ useEffect(() => {
      return;
    }
 
+  const mutationUserId = cacheUserId;
   try {
     setIsSavingFollowup(true);
 
@@ -269,13 +280,14 @@ useEffect(() => {
         ...formData   
     });
 
-     const result = await res.json();
+     const result = await readResponse(res);
 
-     if (!res.ok) {
+     if (!res.ok || result.success !== true) {
        throw new Error(result.error || "Failed to save");
      }
 
      // ✅ Update UI instantly - map response to UI format
+     await invalidateCandidates(mutationUserId);
      const newFollowup = {
        id: result.data.conversation_id,
        req_id: formData.req_id,
@@ -313,17 +325,19 @@ useEffect(() => {
 
      const handleDelete = async (id) => {
          if (!window.confirm("Are you sure you want to delete this followup?")) return;
+         const mutationUserId = cacheUserId;
          setIsDeleting(true);
          try {
           const res = await API.apiDelete(`/api/jobpost/parsing/history/followup?conversation_id=${id}`);
 
 
-           const result = await res.json();
+           const result = await readResponse(res);
 
-           if (!res.ok) {
+           if (!res.ok || result.success !== true) {
              throw new Error(result.error || "Failed to delete");
            }
 
+           await invalidateCandidates(mutationUserId);
            setFollowups(prev => prev.filter(f => f.id !== id));
          } catch (err) {
            console.error(err);

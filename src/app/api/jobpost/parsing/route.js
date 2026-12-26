@@ -55,68 +55,98 @@ async function generateWithRetry(model, contents, apiKey) {
 }
 
 export async function GET(request) {
+
+  
   try {
     // Authentication - user injected by middleware (no auth calls needed!)
     const { user, error: authError } = getUser(request);
+  
     if (authError || !user) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    
+      const apiResponse = NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+      return apiResponse;
     }
 
     const userId = user.user_id || user.id
 
+    
+
     // Batch 1: Fetch CV parsing records in parallel
-    const [myResult, sharedResult] = await Promise.all([
-      supabaseServer
+   const [myResult, sharedResult] = await Promise.all([
+    supabaseServer
         .from('cv_parsing')
         .select('*')
         .eq('user_id', userId)
         .order('created_at', { ascending: false }),
-      supabaseServer
+
+    supabaseServer
         .from('cv_parsing')
         .select('*')
         .contains('other_users', [userId])
         .order('created_at', { ascending: false })
-    ])
+])
 
+    
     const { data: myData, error: myError } = myResult
     const { data: sharedData, error: sharedError } = sharedResult
 
     if (myError || sharedError) {
       console.error('Fetch CV parsing error:', myError || sharedError)
-      return NextResponse.json({
+    
+      const apiResponse = NextResponse.json({
         error: 'Failed to fetch CV parsing data',
         details: myError?.message || sharedError?.message
-      }, { status: 500 })
+      }, { status: 500 });
+      return apiResponse
     }
 
+    
     // Combine and mark shared records
     const allData = [...(myData || []), ...(sharedData || [])]
     
     // Remove duplicates (in case user is in both)
-    const uniqueData = allData.filter((item, index, self) => 
-      index === self.findIndex((t) => t.id === item.id)
-    )
+    // const uniqueData = allData.filter((item, index, self) => 
+    //   index === self.findIndex((t) => t.id === item.id)
+    // )
+
+    const seenIds = new Set()
+
+const uniqueData = allData.filter(item => {
+    if (seenIds.has(item.id)) {
+        return false
+    }
+
+    seenIds.add(item.id)
+    return true
+})
 
     // Get all candidate IDs for fetching latest status
     const candidateIds = uniqueData.map(item => item.id)
 
+    
+
     // If no candidates, return early
     if (candidateIds.length === 0) {
-      return NextResponse.json({
+     
+      const apiResponse = NextResponse.json({
         success: true,
         data: []
-      })
+      });
+      return apiResponse
     }
 
+    
+    
     // Batch 2: Fetch conversations
-    const batchSize = 50
-    const conversationBatches = []
+  const batchSize = 50
+const conversationBatchSize = 100
+const conversationBatches = []
 
-    console.log('Total candidate IDs to fetch conversations for:', candidateIds.length);  
+   
     
     // Split candidate IDs into batches
-    for (let i = 0; i < candidateIds.length; i += batchSize) {
-      const batch = candidateIds.slice(i, i + batchSize)
+   for (let i = 0; i < candidateIds.length; i += conversationBatchSize) {
+    const batch = candidateIds.slice(i, i + conversationBatchSize)
       conversationBatches.push(
         supabaseServer
           .from('candidates_conversation')
@@ -136,7 +166,9 @@ export async function GET(request) {
     }
 
     // Execute conversation batches in parallel
+    
     const conversationResults = await Promise.allSettled(conversationBatches)
+    
     
     // Collect all successful conversations
     let allConversations = []
@@ -148,13 +180,17 @@ export async function GET(request) {
       }
     })
 
-    console.log('Total conversations fetched:', allConversations.length);
+  
 
+    
+
+    
     // Extract unique jobpost IDs (req_id in conversation is actually jobpost_id)
     const allJobpostIds = [...new Set(allConversations.map(c => c.req_id).filter(id => id != null))]
-    console.log('Unique jobpost IDs found:', allJobpostIds.length);
-    console.log('Sample jobpost IDs:', allJobpostIds.slice(0, 5));
+    
 
+
+    
     // Step 1: Get req_id from jobpost tables
     let jobpostIdToReqId = new Map() // Maps jobpost_id -> req_id
     
@@ -184,15 +220,17 @@ export async function GET(request) {
       }
 
       // Execute all jobpost batches in parallel
+      
       const [domesticJobpostResults, corporateJobpostResults] = await Promise.all([
         Promise.allSettled(domesticJobpostBatches),
         Promise.allSettled(corporateJobpostBatches)
       ])
 
+      
       // Process domestic jobpost results
       domesticJobpostResults.forEach(result => {
         if (result.status === 'fulfilled' && !result.value.error && result.value.data) {
-          console.log('Domestic jobposts found:', result.value.data.length);
+        
           result.value.data.forEach(jobpost => {
             jobpostIdToReqId.set(jobpost.id, jobpost.req_id)
           })
@@ -201,12 +239,12 @@ export async function GET(request) {
     
       // Process corporate jobpost results for missing IDs
       const remainingJobpostIds = allJobpostIds.filter(id => !jobpostIdToReqId.has(id))
-      console.log('Remaining jobpost IDs for corporate:', remainingJobpostIds.length);
+      
       
       if (remainingJobpostIds.length > 0) {
         corporateJobpostResults.forEach(result => {
           if (result.status === 'fulfilled' && !result.value.error && result.value.data) {
-            console.log('Corporate jobposts found:', result.value.data.length);
+        
             result.value.data.forEach(jobpost => {
               if (!jobpostIdToReqId.has(jobpost.id)) {
                 jobpostIdToReqId.set(jobpost.id, jobpost.req_id)
@@ -217,12 +255,14 @@ export async function GET(request) {
       }
     }
 
-    console.log('Total jobpost to req_id mappings:', jobpostIdToReqId.size);
+    
 
+   
     // Step 2: Get all unique req_ids from the jobpost mappings
     const allReqIds = [...new Set(jobpostIdToReqId.values())]
-    console.log('Unique req_ids found from jobposts:', allReqIds.length);
+   
 
+    
     // Step 3: Fetch job titles from reqs tables using the req_ids
     let reqIdToJobTitle = new Map()
 
@@ -252,15 +292,17 @@ export async function GET(request) {
       }
 
       // Execute all req batches in parallel
+    
       const [domesticReqResults, corporateReqResults] = await Promise.all([
         Promise.allSettled(domesticReqBatches),
         Promise.allSettled(corporateReqBatches)
       ])
 
+     
       // Process domestic req results
       domesticReqResults.forEach(result => {
         if (result.status === 'fulfilled' && !result.value.error && result.value.data) {
-          console.log('Domestic reqs with job titles:', result.value.data.length);
+ 
           result.value.data.forEach(req => {
             reqIdToJobTitle.set(req.req_id, req.job_title)
           })
@@ -269,12 +311,12 @@ export async function GET(request) {
     
       // Process corporate req results for missing IDs
       const remainingReqIds = allReqIds.filter(id => !reqIdToJobTitle.has(id))
-      console.log('Remaining req_ids for corporate:', remainingReqIds.length);
+      
       
       if (remainingReqIds.length > 0) {
         corporateReqResults.forEach(result => {
           if (result.status === 'fulfilled' && !result.value.error && result.value.data) {
-            console.log('Corporate reqs with job titles:', result.value.data.length);
+            
             result.value.data.forEach(req => {
               if (!reqIdToJobTitle.has(req.req_id)) {
                 reqIdToJobTitle.set(req.req_id, req.job_title)
@@ -285,10 +327,12 @@ export async function GET(request) {
       }
     }
 
-    console.log('Total job titles mapped:', reqIdToJobTitle.size);
+    
 
+    
     // Batch 3: Fetch user names for all user_ids in conversations
     const allUserIds = [...new Set(allConversations.map(c => c.user_id).filter(Boolean))]
+    
     let userMap = new Map()
 
     if (allUserIds.length > 0) {
@@ -303,7 +347,9 @@ export async function GET(request) {
         )
       }
 
+   
       const userResults = await Promise.allSettled(userBatches)
+     
       userResults.forEach(result => {
         if (result.status === 'fulfilled' && !result.value.error) {
           result.value.data?.forEach(user => {
@@ -313,21 +359,23 @@ export async function GET(request) {
       })
     }
 
+   
     // Build latest conversation data map per candidate
     let latestStatusMap = new Map()
     
-    // Sort by created_at to ensure we take the latest
+
     const sortedConversations = [...allConversations].sort((a, b) => 
       new Date(b.created_at) - new Date(a.created_at)
     );
     
+  
     sortedConversations.forEach(conv => {
       if (!latestStatusMap.has(conv.parsing_id)) {
         // Get req_id from jobpost_id, then get job_title from req_id
         const reqId = jobpostIdToReqId.get(conv.req_id)
         const jobTitle = reqId ? reqIdToJobTitle.get(reqId) : '-'
         
-        console.log(`Mapping: parsing_id=${conv.parsing_id}, jobpost_id=${conv.req_id}, req_id=${reqId}, job_title=${jobTitle}`);
+      
         
         latestStatusMap.set(conv.parsing_id, {
           latest_status: conv.candidate_status || '-',
@@ -339,6 +387,9 @@ export async function GET(request) {
       }
     })
 
+    
+
+    
     // Process final data
     const processedData = uniqueData.map(item => {
       const statusInfo = latestStatusMap.get(item.id) || { 
@@ -360,7 +411,8 @@ export async function GET(request) {
       }
     })
 
-    return NextResponse.json({
+  
+    const apiResponse = NextResponse.json({
       success: true,
       data: processedData,
       meta: {
@@ -371,14 +423,18 @@ export async function GET(request) {
         job_titles_mapped: reqIdToJobTitle.size,
         users_fetched: allUserIds.length
       }
-    })
+    });
+    return apiResponse
 
   } catch (error) {
+  
     console.error('Fetch CV parsing API error:', error)
-    return NextResponse.json({
+
+    const apiResponse = NextResponse.json({
       error: 'Internal server error',
       details: error.message
-    }, { status: 500 })
+    }, { status: 500 });
+    return apiResponse
   }
 }
 
