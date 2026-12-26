@@ -45,22 +45,46 @@ export async function GET(request) {
     // ✅ Collect req_ids
     const reqIds = [...new Set(combinedJobposts.map(i => i.req_id).filter(Boolean))]
 
+    const jdIds = [...new Set(combinedJobposts.map(item => item.id).filter(Boolean))]
+
+    // ✅ Fetch independent requirement, conversation, and published-link queries concurrently
+    const [domesticReqRes, corporateReqRes, conversationsRes, postingsRes] =
+      await Promise.all([
+        reqIds.length > 0
+          ? supabaseServer
+              .from('domestic_crm_reqs')
+              .select('*')
+              .in('req_id', reqIds)
+          : { data: [], error: null },
+
+        reqIds.length > 0
+          ? supabaseServer
+              .from('corporate_crm_reqs')
+              .select('*')
+              .in('req_id', reqIds)
+          : { data: [], error: null },
+
+        jdIds.length > 0
+          ? supabaseServer
+              .from('candidates_conversation')
+              .select('*')
+              .in('req_id', jdIds)
+              .order('created_at', { ascending: false })
+          : { data: [], error: null },
+
+        jdIds.length > 0
+          ? supabaseServer
+              .from('job_postings')
+              .select('*')
+              .in('jd_id', jdIds)
+              .order('created_at', { ascending: false })
+          : { data: [], error: null },
+      ])
+
     // ✅ Fetch BOTH req tables
     let reqDataMap = {}
 
     if (reqIds.length > 0) {
-      const [domesticReqRes, corporateReqRes] = await Promise.all([
-        supabaseServer
-          .from('domestic_crm_reqs')
-          .select('*')
-          .in('req_id', reqIds),
-
-        supabaseServer
-          .from('corporate_crm_reqs')
-          .select('*')
-          .in('req_id', reqIds)
-      ])
-
       const domesticReqs = domesticReqRes.data || []
       const corporateReqs = corporateReqRes.data || []
 
@@ -90,9 +114,6 @@ export async function GET(request) {
       req_data: reqDataMap[`${item.req_id}_${item.job_type}`] || null
     }))
 
-    const jdIds = [...new Set(combinedJobposts.map(item => item.id).filter(Boolean))]
-    
-      
   let cvCountMap = {};       
 let allConversationsCountMap = {};  
 let latestConversationMap = {};
@@ -104,29 +125,54 @@ let portalWiseCountMap = {};
 let portalDateWiseCombinedMap = new Map(); // For BOTH total and unique counts
 
 if (jdIds.length > 0) {
-  const { data: conversations, error: conversationsError } = await supabaseServer
-    .from('candidates_conversation')
-    .select('*')
-    .in('req_id', jdIds)
-    .order('created_at', { ascending: false })
+  const { data: conversations, error: conversationsError } = conversationsRes
   
   if (conversations && conversations.length > 0) {
     const parsingIds = [...new Set(conversations
       .map(c => c.parsing_id)
       .filter(id => id && typeof id === 'string' && id.length > 0)
-    )];
+    )]
     
     let cvParsingMap = new Map();
-    const batchSize = 100;
+    const batchSize = 150;
+    const CV_BATCH_CONCURRENCY = 5;
     
+    const batches = [];
     for (let i = 0; i < parsingIds.length; i += batchSize) {
-      const batch = parsingIds.slice(i, i + batchSize);
-      const { data: cvParsingData, error: cvError } = await supabaseServer
-        .from('cv_parsing')
-        .select('*')
-        .in('id', batch);
-      
-      if (!cvError && cvParsingData) {
+      batches.push(parsingIds.slice(i, i + batchSize));
+    }
+
+    const batchResults = new Array(batches.length);
+    let nextBatchIndex = 0;
+    let hasFatalError = false;
+
+    const worker = async () => {
+      while (!hasFatalError) {
+        const currentIndex = nextBatchIndex++;
+        if (currentIndex >= batches.length) return;
+
+        const batch = batches[currentIndex];
+        try {
+          const { data: cvParsingData, error: cvError } = await supabaseServer
+            .from('cv_parsing')
+            .select('id, name, portal, portal_date')
+            .in('id', batch);
+
+          if (!cvError && cvParsingData) {
+            batchResults[currentIndex] = cvParsingData;
+          }
+        } catch (err) {
+          hasFatalError = true;
+          throw err;
+        }
+      }
+    };
+
+    const workerCount = Math.min(CV_BATCH_CONCURRENCY, batches.length);
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+
+    for (const cvParsingData of batchResults) {
+      if (cvParsingData) {
         cvParsingData.forEach(parsing => {
           cvParsingMap.set(parsing.id, parsing);
         });
@@ -169,7 +215,7 @@ if (jdIds.length > 0) {
       if (conv.parsing_id) {
         portalData.unique.add(conv.parsing_id);
       }
-      
+
       // ========== TOTAL CONVERSATIONS COUNT (ALL) ==========
       allConversationsCountMap[conv.req_id] = (allConversationsCountMap[conv.req_id] || 0) + 1;
       
@@ -228,11 +274,7 @@ if (jdIds.length > 0) {
     // ✅ Fetch job_postings for these JD IDs
     let jobPostings = []
     if (jdIds.length > 0) {
-      const { data: postings, error: postingsError } = await supabaseServer
-        .from('job_postings')
-        .select('*')
-        .in('jd_id', jdIds)
-        .order('created_at', { ascending: false })
+      const { data: postings, error: postingsError } = postingsRes
 
       if (!postingsError && postings) {
         jobPostings = postings
@@ -324,7 +366,6 @@ export async function PUT(request) {
     // Get request body
     const body = await request.json()
     const { jd_id, status, job_type } = body
-    console.log("body",body);
     if (!jd_id || !status) {
       return NextResponse.json({ 
         error: 'Missing required fields: jd_id, status' 
